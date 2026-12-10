@@ -39,6 +39,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 ### Breaking changes
 
 - gpui_platform: Rename the platform backend and renderer crates: `gpui_macos`, `gpui_windows`, `gpui_linux`, `gpui_ios`, `gpui_web` and `gpui_apple` are now `gpui_platform_macos`, `gpui_platform_windows`, `gpui_platform_linux`, `gpui_platform_ios`, `gpui_platform_web` and `gpui_platform_apple`; `gpui_wgpu` and `gpui_d3d11` are now `gpui_renderer_wgpu` and `gpui_renderer_d3d11`; and `scheduler` is now `gpui_scheduler`. Update dependencies and `use` paths that name these crates directly. ([#284](https://github.com/zed-industries/gpui/pull/284))
+- gpui: `em_width`, `em_advance`, `ch_width`, and `ch_advance` on `TextSystem` and `em_layout_width` on `WindowTextSystem` now return `Pixels` instead of `Result<Pixels>`. `em_*` no longer takes a `FontId` and now returns the font size (the CSS `em`) instead of measuring `m`; use the new `m_width`, `m_advance`, and `m_layout_width` for the previous `m` measurements. `ch_width` and `ch_advance` now fall back to `0.5 * font_size` when `0` is missing or measures zero. Update callers that used `em_*` for `m` measurements to the corresponding `m_*` helper.
 
 ### Added
 
@@ -56,3 +57,4 @@ renames **Unreleased** to the version and date, and starts a new empty
 - gpui_util: `debug_panic!` no longer requires the calling crate to depend on `log`. ([#286](https://github.com/zed-industries/gpui/pull/286))
 - gpui_platform_linux: On X11, `window_min_size` is converted to device pixels, so a window with a scale factor above 1 can no longer be resized smaller than its minimum size. ([#302](https://github.com/zed-industries/gpui/pull/302))
 - gpui_platform_windows: Windows open at their requested position instead of a few pixels off (frameless windows 4 px too high, windows with a system title bar 12 px too low at 100% scale), because the window frame is no longer assumed to be split evenly on each side. ([#318](https://github.com/zed-industries/gpui/pull/318))
+- gpui_platform_apple, gpui_renderer_wgpu: Fonts without a Latin `m` glyph, such as icon, emoji, and non-Latin fonts, are no longer rejected when loaded by family name. ([#67536](https://github.com/zed-industries/zed/pull/67536))
