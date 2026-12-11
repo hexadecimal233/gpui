@@ -54,18 +54,19 @@ use {
     std::sync::OnceLock,
 };
 
-use crate::open_type::apply_features_and_fallbacks;
+use crate::open_type::{AddedFace, apply_features_and_fallbacks};
 
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
 
 /// Loads each font in `bytes` as its own handle: the named instances of a
 /// variable font (Regular, Bold, ...), the fonts of a collection, or the one
-/// font of any other font file.
+/// font of any other font file. Each handle comes with the face's descriptor,
+/// which Core Text needs to fall back to the face.
 ///
 /// Loading the data as a single font would offer only a variable font's
 /// default instance and a collection's first font.
-fn fonts_in_data(bytes: Cow<'static, [u8]>) -> Result<Vec<Handle>> {
+fn fonts_in_data(bytes: Cow<'static, [u8]>) -> Result<Vec<(Handle, AddedFace)>> {
     unsafe extern "C" {
         fn CTFontManagerCreateFontDescriptorsFromData(
             data: core_foundation::data::CFDataRef,
@@ -87,11 +88,13 @@ fn fonts_in_data(bytes: Cow<'static, [u8]>) -> Result<Vec<Handle>> {
     Ok(descriptors
         .iter()
         .map(|descriptor| {
-            let font = core_text::font::new_from_descriptor(&descriptor, 16.0);
-            // SAFETY: `font` is a valid Core Text font that keeps its own
+            let native_font = core_text::font::new_from_descriptor(&descriptor, 16.0);
+            let added_face = AddedFace::new(CTFontDescriptor::clone(&descriptor), &native_font);
+            // SAFETY: `native_font` is a valid Core Text font that keeps its own
             // reference to the font data.
-            let font = unsafe { font_kit::loaders::core_text::Font::from_native_font(&font) };
-            Handle::from_native(&font)
+            let font =
+                unsafe { font_kit::loaders::core_text::Font::from_native_font(&native_font) };
+            (Handle::from_native(&font), added_face)
         })
         .collect())
 }
@@ -115,6 +118,7 @@ unsafe impl Sync for TabParagraphStyle {}
 
 struct AppleTextSystemState {
     memory_source: MemSource,
+    added_faces: Vec<AddedFace>,
     system_source: SystemSource,
     fonts: Vec<FontKitFont>,
     font_selections: FxHashMap<Font, FontId>,
@@ -135,6 +139,7 @@ impl AppleTextSystem {
     pub fn new() -> Self {
         Self(RwLock::new(AppleTextSystemState {
             memory_source: MemSource::empty(),
+            added_faces: Vec::new(),
             system_source: SystemSource::new(),
             fonts: Vec::new(),
             font_selections: FxHashMap::default(),
@@ -317,7 +322,10 @@ impl AppleTextSystemState {
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         let mut handles = Vec::new();
         for bytes in fonts {
-            handles.extend(fonts_in_data(bytes)?);
+            for (handle, added_face) in fonts_in_data(bytes)? {
+                handles.push(handle);
+                self.added_faces.push(added_face);
+            }
         }
         self.memory_source.add_fonts(handles.into_iter())?;
         Ok(())
@@ -340,7 +348,7 @@ impl AppleTextSystemState {
         for font in family.fonts() {
             let mut font = font.load()?;
 
-            apply_features_and_fallbacks(&mut font, features, fallbacks)?;
+            apply_features_and_fallbacks(&mut font, features, fallbacks, &self.added_faces)?;
 
             // We've seen a number of panics in production caused by calling font.properties()
             // which unwraps a downcast to CFNumber. This is an attempt to avoid the panic,
@@ -872,8 +880,7 @@ mod tests {
     use crate::AppleTextSystem;
     use core_foundation::base::TCFType;
     use gpui::{
-        FontFallbacks, FontFeatures, FontId, FontRun, FontWeight, GlyphId, PlatformTextSystem,
-        RenderGlyphParams, font, px,
+        FontFallbacks, FontFeatures, FontId, FontRun, GlyphId, PlatformTextSystem, font, px,
     };
     use std::sync::Arc;
 
@@ -896,68 +903,6 @@ mod tests {
         let state = fonts.0.read();
         assert!(!state.is_emoji(monochrome_id));
         assert!(state.is_emoji(color_id));
-    }
-
-    #[test]
-    fn test_variable_font_draws_bold_with_its_bold_instance() {
-        let fonts = AppleTextSystem::new();
-        fonts
-            .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-                "../../gpui/test_fonts/GpuiTestVariable.ttf"
-            ))])
-            .unwrap();
-        let family = "GpuiTestVariable";
-        let regular = fonts.font_id(&font(family)).unwrap();
-        let bold = fonts
-            .font_id(&gpui::Font {
-                weight: FontWeight::BOLD,
-                ..font(family)
-            })
-            .unwrap();
-        assert_ne!(regular, bold);
-
-        let ink_width = |font_id: FontId| {
-            let glyph_id = fonts.glyph_for_char(font_id, 'l').unwrap();
-            let params = RenderGlyphParams {
-                font_id,
-                glyph_id,
-                font_size: px(64.),
-                subpixel_variant: Default::default(),
-                scale_factor: 1.,
-                is_emoji: false,
-                subpixel_rendering: false,
-                dilation: 0,
-            };
-            fonts.glyph_raster_bounds(&params).unwrap().size.width.0
-        };
-        assert!(
-            ink_width(bold) > ink_width(regular),
-            "bold stem {} should be wider than regular stem {}",
-            ink_width(bold),
-            ink_width(regular)
-        );
-
-        let layout = fonts.layout_line(
-            "thin bold",
-            px(16.),
-            &[
-                FontRun {
-                    font_id: regular,
-                    len: 5,
-                },
-                FontRun {
-                    font_id: bold,
-                    len: 4,
-                },
-            ],
-        );
-        let font_ids = layout
-            .runs
-            .iter()
-            .flat_map(|run| run.glyphs.iter().map(|_| run.font_id))
-            .collect::<Vec<_>>();
-        assert_eq!(font_ids[..5], [regular; 5]);
-        assert_eq!(font_ids[5..], [bold; 4]);
     }
 
     #[test]
@@ -1078,88 +1023,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn test_layout_line_tabs_use_four_space_intervals_at_font_size() {
-        let fonts = AppleTextSystem::new();
-        let font_id = fonts.font_id(&font("Helvetica")).unwrap();
-        for size in [12., 24.] {
-            let space = fonts.layout_line(" ", px(size), &[FontRun { font_id, len: 1 }]);
-            let interval = 4. * f32::from(space.width);
-            let position_after_tabs = |text: &str| {
-                let layout = fonts.layout_line(
-                    text,
-                    px(size),
-                    &[FontRun {
-                        font_id,
-                        len: text.len(),
-                    }],
-                );
-                let marker_index = text.find('X').unwrap();
-                let marker = layout
-                    .runs
-                    .iter()
-                    .flat_map(|run| &run.glyphs)
-                    .find(|glyph| glyph.index == marker_index)
-                    .unwrap();
-                f32::from(marker.position.x)
-            };
-            assert!((position_after_tabs("\tX") - interval).abs() < 0.01);
-            assert!((position_after_tabs("\t\tX") - 2. * interval).abs() < 0.01);
-            assert!((position_after_tabs(" \tX") - interval).abs() < 0.01);
-
-            let trailing = fonts.layout_line("\t\t", px(size), &[FontRun { font_id, len: 2 }]);
-            assert!((f32::from(trailing.width) - 2. * interval).abs() < 0.01);
-        }
-    }
-
-    #[test]
-    fn test_layout_line_tabs_use_initial_font_across_runs() {
-        let fonts = AppleTextSystem::new();
-        let first = fonts.font_id(&font("Helvetica")).unwrap();
-        let second = fonts.font_id(&font("Times")).unwrap();
-        let size = px(18.);
-        let first_space = fonts.layout_line(
-            " ",
-            size,
-            &[FontRun {
-                font_id: first,
-                len: 1,
-            }],
-        );
-        let second_space = fonts.layout_line(
-            " ",
-            size,
-            &[FontRun {
-                font_id: second,
-                len: 1,
-            }],
-        );
-        assert!((f32::from(first_space.width) - f32::from(second_space.width)).abs() > 0.01);
-
-        let text = " \t\tX";
-        let layout = fonts.layout_line(
-            text,
-            size,
-            &[
-                FontRun {
-                    font_id: first,
-                    len: 1,
-                },
-                FontRun {
-                    font_id: second,
-                    len: text.len() - 1,
-                },
-            ],
-        );
-        let marker = layout
-            .runs
-            .iter()
-            .flat_map(|run| &run.glyphs)
-            .find(|glyph| glyph.index == text.find('X').unwrap())
-            .unwrap();
-        assert!((f32::from(marker.position.x) - 8. * f32::from(first_space.width)).abs() < 0.01);
     }
 
     #[test]

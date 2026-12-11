@@ -2131,6 +2131,7 @@ dependencies = [
  "gpui_util",
  "hdrhistogram",
  "heapless",
+ "icu_properties",
  "icu_segmenter",
  "image",
  "inventory",
@@ -2154,7 +2155,6 @@ dependencies = [
  "proptest",
  "rand 0.9.5",
  "raw-window-handle",
- "regex",
  "resvg",
  "schemars",
  "seahash",
@@ -2202,6 +2202,7 @@ dependencies = [
  "criterion",
  "libc",
  "perf-event2",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -2239,6 +2240,7 @@ dependencies = [
  "criterion",
  "gpui",
  "gpui_bench_metrics",
+ "gpui_platform",
  "gpui_platform_ios",
  "gpui_platform_linux",
  "gpui_platform_macos",
